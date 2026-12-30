@@ -14,8 +14,8 @@ reflected in the per-method docs.
 
 ### Primary performance target
 
-Linux is the primary perf target. The fastest paths
-(`io_uring`, NVMe passthrough flush) are Linux-only.
+Linux is the primary perf target. The fastest path (`io_uring`)
+is Linux-only.
 
 ### `Method::Direct` flow
 
@@ -25,24 +25,27 @@ Linux is the primary perf target. The fastest paths
    `active_method()`.
 2. Write via `io_uring` (when available — kernel ≥ 5.1) or
    `pwrite(2)` fallback.
-3. Durability: NVMe passthrough flush via `NVME_IOCTL_IO_CMD`
-   ioctl when the device is NVMe and the process has raw NVMe
-   access (`CAP_SYS_ADMIN` or membership in the `disk` group).
-   Otherwise `fdatasync(2)` via io_uring or syscall.
+3. Durability: `fdatasync(2)` via io_uring or syscall. The kernel
+   flushes the drive's write cache as part of it.
 
-### NVMe passthrough requirements
+### NVMe passthrough
 
-- Linux kernel ≥ 4.12 (for `NVME_IOCTL_IO_CMD`).
-- The fd's underlying block device must be NVMe (not SATA SSD,
-  not HDD, not loop device, not tmpfs).
-- The process must be able to open `/dev/nvmeX` (the character
-  device) with `O_RDWR`. Typical privilege paths:
-  - `CAP_SYS_ADMIN`.
-  - Member of the `disk` group (configurable per distro).
-- `FSYS_DISABLE_NVME_PASSTHROUGH=1` env override forces the
-  fallback path. **Testing aid only** — production callers who
-  want to disable NVMe passthrough should explicitly use
-  `Method::Data` or `Method::Sync`.
+fsys sends no NVMe FLUSH on Linux. Earlier versions documented one,
+but it never ran; `fdatasync` has always been what makes a write
+durable. See [`CRASH-SAFETY.md`](CRASH-SAFETY.md) for the two setups
+in which the kernel does not flush the drive cache.
+
+The hardware probe still reads the atomic write unit
+(`Handle::atomic_write_unit()`) with an NVMe Identify command. That
+needs an NVMe drive and the right to open `/dev/nvmeX`
+(`CAP_SYS_ADMIN`, or the `disk` group on most distros).
+
+### Directory sync
+
+After the rename, the parent directory is synced with `fsync(2)`.
+A file system that cannot sync a directory at all returns `EINVAL`,
+`ENOTSUP` or `EOPNOTSUPP`; that is treated as success. Any other
+error is reported as the `sync_parent` step.
 
 ### io_uring availability
 
@@ -126,7 +129,9 @@ implement `F_FULLFSYNC` and reject it with `ENOTSUP`,
 `EOPNOTSUPP` or `EINVAL`. Since 1.1.1 fsys then falls back to
 `fsync(2)`, the strongest flush such a mount offers, instead of
 failing the write. The same applies to the directory sync after
-an atomic replace. Any other error is returned.
+an atomic replace; if `fsync(2)` on the directory is refused with
+one of those codes too, the file system cannot sync directories and
+the step counts as success. Any other error is returned.
 
 ### NVMe passthrough
 

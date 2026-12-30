@@ -17,7 +17,6 @@ this are regressions blocking merge.
 | `Method::Sync` 1 KiB write — consumer NVMe | < 2 ms p50 |
 | `Method::Sync` 1 KiB write — enterprise NVMe (PLP) | < 500 µs p50 |
 | `Method::Data` 1 KiB write — Linux NVMe | < 1 ms p50 |
-| `Method::Direct` 1 KiB write — Linux NVMe + NVMe passthrough | **< 50 µs p50** |
 | `Method::Direct` 1 KiB write — Linux NVMe (io_uring + fdatasync) | < 100 µs p50 |
 | `Method::Direct` 1 KiB write — Windows NVMe + IOCTL | < 200 µs p50 |
 | `JournalHandle::append` — single-threaded, no sync | **> 1 M ops/s** (bare Linux + NVMe; 200–500 K on Windows NTFS) |

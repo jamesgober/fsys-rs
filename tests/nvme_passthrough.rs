@@ -5,8 +5,11 @@
 //! they exercise the **fallback** path, which still validates that
 //! capability detection runs without crashing and returns the
 //! expected `false` outcome. When a capable environment is
-//! available (bare-metal Linux or Windows with admin + NVMe), the
+//! available (Windows with admin + NVMe), the
 //! tests additionally exercise the **elite** path.
+//!
+//! Linux sends no passthrough flush: Direct writes are fenced with
+//! `fdatasync` and must never report the NVMe FLUSH string.
 //!
 //! Per locked decision D-11, the env var
 //! `FSYS_DISABLE_NVME_PASSTHROUGH=1` forces the fallback path even
@@ -156,29 +159,25 @@ fn direct_write_succeeds_regardless_of_passthrough_capability() {
 
 #[test]
 #[cfg(target_os = "linux")]
-fn linux_capability_probe_does_not_panic_on_temp_dir_fd() {
+fn linux_direct_write_on_temp_dir_reports_a_real_primitive() {
     // Open a regular file on whatever filesystem `std::env::temp_dir`
-    // resolves to (often tmpfs). Capability probing must return
-    // None gracefully (tmpfs is not NVMe), not crash, not leak.
+    // resolves to (often tmpfs).
     let path = tmp_path("probe_tmpfs");
     let _g = Cleanup(path.clone());
     std::fs::write(&path, b"x").unwrap();
     let f = std::fs::File::open(&path).unwrap();
 
-    // We can't call `nvme_flush_capable` directly because it's
-    // pub(crate). But we can validate via the public API that a
-    // Direct write doesn't crash on tmpfs:
+    // A Direct write must not crash on tmpfs:
     let fs = builder()
         .method(fsys::Method::Direct)
         .build()
         .expect("handle");
     let _ = fs.write(&path, b"y");
 
-    // The probe should have been triggered. Verify the primitive
-    // string is one of the known Linux Direct values.
+    // The primitive string must be one of the values Linux really
+    // uses.
     let p = fs.active_durability_primitive();
     let allowed = [
-        primitive::IO_URING_NVME_FLUSH,
         primitive::IO_URING_FDATASYNC,
         primitive::O_DIRECT_PWRITE_FDATASYNC,
         // Direct may have downgraded to Data on tmpfs (which

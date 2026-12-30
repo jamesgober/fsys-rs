@@ -75,14 +75,21 @@ primitive on macOS/Windows.
 
 | Platform | Primitive |
 |---|---|
-| Linux + io_uring + NVMe passthrough | `io_uring + NVMe FLUSH` |
 | Linux + io_uring | `io_uring + fdatasync` |
 | Linux fallback | `O_DIRECT + pwrite + fdatasync` |
 | macOS | `F_NOCACHE + F_FULLFSYNC` |
 | Windows + NVMe IOCTL | `FILE_FLAG_WRITE_THROUGH + NVMe IOCTL` |
 | Windows fallback | `FILE_FLAG_WRITE_THROUGH` |
 
-The atomic-replace contract holds in every case. See
+On Linux, `fdatasync` makes the kernel flush the drive's write
+cache too, so fsys sends no NVMe FLUSH of its own. There are two
+cases in which the kernel skips that flush: a mount with barriers
+turned off (`nobarrier` / `barrier=0`), and a drive whose
+`/sys/block/<dev>/queue/write_cache` has been set to `write
+through` by hand. The drive then has to protect its cache itself,
+for example with power loss protection.
+
+The atomic-replace contract holds in every other case. See
 [`fsys::primitive`](https://docs.rs/fsys/latest/fsys/primitive/)
 for the full list of canonical strings.
 

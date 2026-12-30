@@ -628,6 +628,15 @@ pub(crate) fn sync_parent_dir(path: &std::path::Path) -> crate::Result<()> {
     imp::sync_parent_dir(path)
 }
 
+/// `true` for the errno values a file system returns from `fsync` on a
+/// directory when it cannot sync directories at all. Any other error is
+/// a real failure.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) fn directory_sync_unsupported(code: Option<i32>) -> bool {
+    // ENOTSUP and EOPNOTSUPP are the same number on Linux, not on macOS.
+    code.is_some_and(|c| c == libc::EINVAL || c == libc::ENOTSUP || c == libc::EOPNOTSUPP)
+}
+
 /// Directory that holds `path`: its parent, or `"."` when `path` is a
 /// bare file name (whose `parent()` is the empty path, which no OS can
 /// open) or has no parent at all.
@@ -897,6 +906,24 @@ mod tests {
         // ENOENT, so this used to error on Linux and macOS.
         sync_parent_dir(std::path::Path::new("fsys-bare-name-that-need-not-exist"))
             .expect("bare file name syncs the current directory");
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn test_directory_sync_unsupported_classification() {
+        for code in [libc::EINVAL, libc::ENOTSUP, libc::EOPNOTSUPP] {
+            assert!(directory_sync_unsupported(Some(code)), "{code}");
+        }
+        for code in [
+            libc::EIO,
+            libc::ENOSPC,
+            libc::EACCES,
+            libc::ENOENT,
+            libc::EBADF,
+        ] {
+            assert!(!directory_sync_unsupported(Some(code)), "{code}");
+        }
+        assert!(!directory_sync_unsupported(None));
     }
 
     #[test]

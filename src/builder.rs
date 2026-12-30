@@ -506,8 +506,8 @@ impl Builder {
     /// Resolves `Method::Auto` using the hardware-detection ladder,
     /// probes the sector size for the root (or current directory), and
     /// validates that no reserved method was requested. The dispatcher
-    /// thread, io_uring ring, and NVMe-passthrough slot are all
-    /// constructed lazily on first use; idle handles cost zero
+    /// thread, io_uring ring, and (on Windows) the NVMe-passthrough
+    /// slot are all constructed lazily on first use; idle handles cost zero
     /// threads and zero ring memory.
     ///
     /// # Errors
