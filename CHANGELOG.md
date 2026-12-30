@@ -5,17 +5,16 @@ All notable changes to `fsys` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [1.1.5] - 2026-11-13
+## [1.1.5] - 2026-12-30
 
-**Durability fix release.** A failed directory sync after a write is now reported, and the Linux NVMe passthrough flush works and runs after `fdatasync` instead of in its place. No public item was added, removed or changed, and the on-disk journal format is unchanged.
+**Durability fix release.** A failed directory sync after a write is now reported, and the docs no longer promise an NVMe flush on Linux that never ran. No public item was added, removed or changed, and the on-disk journal format is unchanged.
 
 ### Fixed
 
-- **`write` no longer hides a failed directory sync.** After the rename, `Handle::write`, `Handle::write_copy`, `Method::Mmap` writes and the native io_uring `write_async` sync the parent directory so the new name survives a crash. A failure there was ignored and the call returned `Ok(())`. It now returns `Error::AtomicReplaceFailed` with step `"sync_parent"`. The target already holds the new contents when this happens; the error says the rename may not survive a crash.
+- **`write` no longer hides a failed directory sync.** After the rename, `Handle::write`, `Handle::write_copy`, `Method::Mmap` writes and the native io_uring `write_async` sync the parent directory so the new name survives a crash. A failure there was ignored and the call returned `Ok(())`. It now returns `Error::AtomicReplaceFailed` with step `"sync_parent"`. The target already holds the new contents when this happens; the error says the rename may not survive a crash. File systems that cannot sync a directory at all (`EINVAL`, `ENOTSUP` or `EOPNOTSUPP` on Linux and macOS) still count as success, as on Windows.
 - **Batches report a failed directory sync too.** In `Batch::commit` each op fails at the `sync_parent` step as above. In `Batch::commit_grouped` the `BatchError` points at the first op in the directory whose sync failed, so every op before `failed_at` is still durable. `delete` keeps its documented best-effort directory sync.
-- **The Linux NVMe passthrough flush never ran.** The controller name was parsed from the block device name by splitting on `n`, which always gave an empty string, so `/dev/nvmeX` was never found. It now uses the same parser as the drive probe.
-- **The NVMe flush no longer replaces `fdatasync` on Linux.** An NVMe FLUSH empties the drive cache but does not commit the new file's length or extents, so a power loss could leave a renamed file empty or padded. `Method::Direct` writes through io_uring now always fence with `fdatasync`, then send the NVMe FLUSH as an extra step when it is available.
-- **NVMe passthrough commands now check the controller status.** The Linux ioctls return the NVMe status as a positive value; only negative values were treated as errors, so a FLUSH or Identify the controller rejected counted as a success.
+- **The docs promised an NVMe flush on Linux that never ran.** The controller name was parsed wrongly, so `/dev/nvmeX` was never found and no FLUSH was ever sent. Writes have always been made durable by `fdatasync`, which flushes the drive cache as well. The unused flush is gone, `Method::Direct` writes always fence with `fdatasync`, and the docs say so. `Handle::active_durability_primitive()` returns `"io_uring + fdatasync"`, as it did in practice before; `primitive::IO_URING_NVME_FLUSH` stays but is no longer returned on Linux. Windows is unchanged.
+- **The NVMe Identify command now checks the controller status.** The Linux ioctl returns the NVMe status as a positive value; only negative values were treated as errors, so an Identify the controller rejected could count as a success.
 - **NAWUN / NAWUPF are only read when the namespace defines them** (NSFEAT bit 1). Otherwise `Handle::atomic_write_unit()` now returns `None` instead of reporting a one-block guarantee the namespace never stated.
 - **Windows Direct writes flush after trimming the padding.** When the payload is not a multiple of the sector size, one `FlushFileBuffers` now follows the trim so the new end of file is durable before the rename. Sector-aligned payloads are unchanged.
 

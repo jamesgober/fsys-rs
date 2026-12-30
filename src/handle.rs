@@ -26,7 +26,7 @@ use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::OnceLock;
 
 #[cfg(target_os = "linux")]
-use crate::platform::linux_iouring::{IoUringRing, NvmeAccess};
+use crate::platform::linux_iouring::IoUringRing;
 #[cfg(target_os = "linux")]
 use std::sync::Arc;
 
@@ -41,22 +41,22 @@ use std::sync::Arc as WinArc;
 /// A capability probed once per handle, for the first storage device a
 /// Direct op touches.
 ///
-/// NVMe passthrough flushes a specific controller / volume. Before
+/// The Windows NVMe passthrough flush targets a specific volume. Before
 /// 1.1.1 the handle cached the probe result from the first file's
 /// device and then used it for every later file, so writes to another
 /// device were "flushed" on the wrong one. The cache now remembers the
-/// device key (`st_dev` on Linux, the volume serial number on Windows)
-/// it was probed for; ops on any other device get `None` and use the
+/// device key (the volume serial number) it was probed for; ops on
+/// any other device get `None` and use the
 /// standard fence for their own file instead.
 ///
 /// After the first probe, lookups are a single atomic load (no lock).
-/// Only Linux and Windows have NVMe passthrough paths.
-#[cfg(any(target_os = "linux", target_os = "windows", test))]
+/// Only Windows sends an NVMe passthrough flush.
+#[cfg(any(target_os = "windows", test))]
 pub(crate) struct DeviceKeyed<T> {
     slot: std::sync::OnceLock<(u64, Option<std::sync::Arc<T>>)>,
 }
 
-#[cfg(any(target_os = "linux", target_os = "windows", test))]
+#[cfg(any(target_os = "windows", test))]
 impl<T> DeviceKeyed<T> {
     pub(crate) const fn new() -> Self {
         Self {
@@ -208,11 +208,6 @@ pub struct Handle {
     /// atomic load; earlier versions took a mutex on every Direct op.
     #[cfg(target_os = "linux")]
     iouring_slot: OnceLock<Option<Arc<IoUringRing>>>,
-    /// Linux-only: NVMe-passthrough capability (an owned `/dev/nvmeX`
-    /// handle plus namespace id), probed on the first Direct op and
-    /// keyed by the `st_dev` it was probed for.
-    #[cfg(target_os = "linux")]
-    nvme_slot: DeviceKeyed<NvmeAccess>,
     /// Windows-only: NVMe-passthrough capability (the resolved volume
     /// root; volume handles are reopened per op), keyed by the volume
     /// serial number it was probed for.
@@ -266,8 +261,6 @@ impl Handle {
             iouring_sqpoll_idle_ms,
             #[cfg(target_os = "linux")]
             iouring_slot: OnceLock::new(),
-            #[cfg(target_os = "linux")]
-            nvme_slot: DeviceKeyed::new(),
             #[cfg(target_os = "windows")]
             nvme_slot_win: DeviceKeyed::new(),
             #[cfg(all(target_os = "linux", feature = "async"))]
@@ -321,21 +314,6 @@ impl Handle {
         })
     }
 
-    /// Returns the NVMe passthrough access for the block device that
-    /// holds `file`, probing on the first call. The probe resolves the
-    /// fd to `/dev/nvmeX` and verifies privilege. `None` when the probe
-    /// failed or `file` lives on a different device than the one
-    /// probed.
-    #[cfg(target_os = "linux")]
-    pub(crate) fn nvme_access(&self, file: &std::fs::File) -> Option<Arc<NvmeAccess>> {
-        use std::os::fd::AsRawFd;
-        use std::os::unix::fs::MetadataExt;
-        let dev = file.metadata().ok()?.dev();
-        self.nvme_slot.get(dev, || {
-            crate::platform::linux_iouring::nvme_flush_capable(file.as_raw_fd())
-        })
-    }
-
     /// Returns the canonical name of the durability primitive this
     /// handle currently invokes for write durability. The exact
     /// strings are defined as constants in [`crate::primitive`] —
@@ -343,7 +321,7 @@ impl Handle {
     /// typos.
     ///
     /// The value reflects the **resolved** primitive after lazy
-    /// probes (io_uring construction, NVMe passthrough capability
+    /// probes (io_uring construction, Windows NVMe passthrough
     /// detection, mmap suitability) — not the configured method.
     /// Probes happen on the first IO op; before that, this returns
     /// the conservative-fallback primitive for the configured
@@ -356,8 +334,7 @@ impl Handle {
     ///
     /// let fs = builder().build()?;
     /// match fs.active_durability_primitive() {
-    ///     primitive::IO_URING_NVME_FLUSH => println!("elite path"),
-    ///     primitive::IO_URING_FDATASYNC => println!("standard io_uring"),
+    ///     primitive::IO_URING_FDATASYNC => println!("io_uring"),
     ///     primitive::FSYNC => println!("fallback fsync"),
     ///     _ => println!("other"),
     /// }
@@ -423,14 +400,11 @@ impl Handle {
     }
 
     /// Resolves the active Direct primitive on Linux based on the
-    /// cached io_uring + NVMe slot state. Pure read of the cached
+    /// cached io_uring state. Pure read of the cached
     /// state — does NOT trigger probing (probing is driven by IO ops
     /// in `crud/file.rs`).
     #[cfg(target_os = "linux")]
     fn linux_direct_primitive(&self) -> &'static str {
-        if self.nvme_slot.is_active() {
-            return crate::primitive::IO_URING_NVME_FLUSH;
-        }
         if matches!(self.iouring_slot.get(), Some(Some(_))) {
             crate::primitive::IO_URING_FDATASYNC
         } else {

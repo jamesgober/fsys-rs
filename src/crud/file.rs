@@ -540,8 +540,8 @@ impl Handle {
     /// length that the rename publishes is the one on stable storage.
     ///
     /// On Linux the per-handle `io_uring` ring is used when available
-    /// (linked write + `fdatasync`, or NVMe passthrough flush). When
-    /// the ring is unavailable or fails at runtime, the platform
+    /// (linked write + `fdatasync`). When the ring is unavailable or
+    /// fails at runtime, the platform
     /// `pwrite` path runs and rewrites the file from offset 0.
     ///
     /// On error, returns the atomic-replace step name that failed
@@ -550,23 +550,15 @@ impl Handle {
         #[cfg(target_os = "linux")]
         {
             if let Some(ring) = self.io_uring_ring() {
-                // Probe NVMe passthrough capability lazily on the
-                // file fd's underlying block device. Returns None
-                // for non-NVMe devices, missing privileges, or when
-                // FSYS_DISABLE_NVME_PASSTHROUGH=1 is set.
-                let nvme = self.nvme_access(file);
-                let nvme_ref = nvme.as_deref();
                 let sector = self.sector_size();
                 let needs_trim = needs_trim(data.len(), sector);
-                if let Ok(fenced) =
-                    iouring_write_direct(&ring, file, data, sector, nvme_ref, !needs_trim)
-                {
+                if let Ok(fenced) = iouring_write_direct(&ring, file, data, sector, !needs_trim) {
                     if needs_trim {
                         file.set_len(data.len() as u64)
                             .map_err(|e| ("truncate", Error::Io(e)))?;
                     }
                     if !fenced {
-                        iouring_fence(&ring, file, nvme_ref).map_err(|e| ("flush", e))?;
+                        iouring_fence(&ring, file).map_err(|e| ("flush", e))?;
                     }
                     return Ok(());
                 }
@@ -614,7 +606,8 @@ impl Handle {
 }
 
 /// Atomic-replace hooks for solo-lane writes: Direct writes use the
-/// handle's `io_uring` ring and NVMe passthrough state, and a refused
+/// handle's `io_uring` ring (Linux) and NVMe passthrough state
+/// (Windows), and a refused
 /// Direct open downgrades the handle's active method to `Data`.
 struct SoloHooks<'a> {
     handle: &'a Handle,
@@ -707,8 +700,8 @@ pub(crate) fn write_direct_durable_platform(
 /// ring.
 ///
 /// When `fuse_fence` is `true` the durability fence is issued as part
-/// of the same submission (linked write + `fdatasync`) or right after
-/// it (NVMe passthrough flush) and the function returns `Ok(true)`.
+/// of the same submission (linked write + `fdatasync`) and the
+/// function returns `Ok(true)`.
 /// When `fuse_fence` is `false` (the caller still has to trim padding
 /// before fencing) only the write is issued and the function returns
 /// `Ok(false)`; the caller then runs [`iouring_fence`].
@@ -718,7 +711,6 @@ fn iouring_write_direct(
     file: &std::fs::File,
     data: &[u8],
     sector_size: u32,
-    nvme: Option<&crate::platform::linux_iouring::NvmeAccess>,
     fuse_fence: bool,
 ) -> Result<bool> {
     use std::os::fd::AsRawFd;
@@ -727,7 +719,7 @@ fn iouring_write_direct(
     // by the caller's `open()`; only the fence remains.
     if data.is_empty() {
         if fuse_fence {
-            iouring_fence(ring, file, nvme)?;
+            iouring_fence(ring, file)?;
         }
         return Ok(fuse_fence);
     }
@@ -747,10 +739,8 @@ fn iouring_write_direct(
     //    one `io_uring_enter(2)` round-trip.
     // 2. Unfused: write now, fence after the caller trims padding.
     //
-    // An NVMe passthrough FLUSH, when available, is sent after the
-    // fence as an extra step (see `nvme_extra_flush`). It never
-    // replaces `fdatasync`: it empties the drive cache but commits
-    // no file system metadata.
+    // No NVMe FLUSH is sent from here: the kernel already flushes the
+    // drive cache as part of `fdatasync`.
     if fuse_fence {
         let n = ring.write_at_linked_fsync(file.as_raw_fd(), buf.as_slice(), 0)?;
         if n != aligned_len {
@@ -760,7 +750,6 @@ fn iouring_write_direct(
         }
         #[cfg(test)]
         super::fence_probe::record_fence();
-        nvme_extra_flush(nvme);
         return Ok(true);
     }
     let n = ring.write_at(file.as_raw_fd(), buf.as_slice(), 0)?;
@@ -769,46 +758,20 @@ fn iouring_write_direct(
             "io_uring short write on Direct path",
         )));
     }
-    if fuse_fence {
-        iouring_fence(ring, file, nvme)?;
-    }
-    Ok(fuse_fence)
+    Ok(false)
 }
 
 /// Durability fence for the `io_uring` Direct path: `fdatasync`
-/// through the ring, followed by an NVMe passthrough flush when one is
-/// available.
+/// through the ring.
 #[cfg(target_os = "linux")]
 fn iouring_fence(
     ring: &crate::platform::linux_iouring::IoUringRing,
     file: &std::fs::File,
-    nvme: Option<&crate::platform::linux_iouring::NvmeAccess>,
 ) -> Result<()> {
     use std::os::fd::AsRawFd;
     #[cfg(test)]
     super::fence_probe::record_fence();
-    ring.fdatasync(file.as_raw_fd())?;
-    nvme_extra_flush(nvme);
-    Ok(())
-}
-
-/// Sends an NVMe FLUSH to the controller after `fdatasync` has made
-/// the write durable.
-///
-/// Best-effort, like the Windows controller flush: `fdatasync` has
-/// already committed the data and the metadata that locates it, so a
-/// rejected FLUSH does not make the write less durable and does not
-/// fail it. The ioctl's NVMe status is still checked, so a rejected
-/// command is never mistaken for a completed one.
-#[cfg(target_os = "linux")]
-fn nvme_extra_flush(nvme: Option<&crate::platform::linux_iouring::NvmeAccess>) {
-    use std::os::fd::AsRawFd;
-    if let Some(access) = nvme {
-        let _ = crate::platform::linux_iouring::nvme_flush_ioctl(
-            access.char_dev.as_raw_fd(),
-            access.nsid,
-        );
-    }
+    ring.fdatasync(file.as_raw_fd())
 }
 
 #[cfg(target_os = "linux")]
@@ -1108,16 +1071,15 @@ fn apply_preserved_metadata_inner(
 
 #[cfg(test)]
 mod tests {
-    /// With NVMe passthrough available, the io_uring Direct path must
-    /// still fence with `fdatasync`, and a rejected NVMe FLUSH must
-    /// not fail a write that `fdatasync` already made durable. The
-    /// fake "controller" here is a regular file, so the FLUSH ioctl
-    /// always fails (ENOTTY).
+    /// The io_uring Direct path fences with `fdatasync`: once as part
+    /// of a fused write, and once more when the caller fences itself
+    /// after trimming.
     #[cfg(target_os = "linux")]
     #[test]
-    fn iouring_direct_write_fences_with_fdatasync_when_nvme_is_present() {
+    fn iouring_direct_write_fences_with_fdatasync() {
         use super::{iouring_fence, iouring_write_direct};
-        use crate::platform::linux_iouring::{IoUringRing, NvmeAccess};
+        use crate::crud::fence_probe;
+        use crate::platform::linux_iouring::IoUringRing;
         use crate::Error;
 
         let ring = match IoUringRing::new(8, None) {
@@ -1125,42 +1087,54 @@ mod tests {
             Err(Error::IoUringSetupFailed { .. }) => return,
             Err(e) => panic!("unexpected ring construction error: {e:?}"),
         };
-        let dir = std::env::temp_dir();
-        let pid = std::process::id();
-        let data_path = dir.join(format!("fsys_nvme_fence_data_{pid}"));
-        let fake_path = dir.join(format!("fsys_nvme_fence_ctrl_{pid}"));
-        struct Cleanup(Vec<std::path::PathBuf>);
-        impl Drop for Cleanup {
-            fn drop(&mut self) {
-                for p in &self.0 {
-                    let _ = std::fs::remove_file(p);
-                }
-            }
-        }
-        let _cleanup = Cleanup(vec![data_path.clone(), fake_path.clone()]);
-        let open_rw = |p: &std::path::Path| {
-            std::fs::OpenOptions::new()
-                .read(true)
-                .write(true)
-                .create(true)
-                .truncate(true)
-                .open(p)
-                .expect("open")
-        };
-        let file = open_rw(&data_path);
-        let fake = NvmeAccess {
-            char_dev: open_rw(&fake_path),
-            nsid: 1,
-        };
+        let path = tmp_path("iouring_fence");
+        let _g = TmpFile(path.clone());
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .expect("open");
 
-        let before = crate::crud::fence_probe::count();
-        let fenced = iouring_write_direct(&ring, &file, b"durable", 512, Some(&fake), true)
-            .expect("a rejected NVMe FLUSH must not fail the write");
-        assert!(fenced);
-        assert!(crate::crud::fence_probe::count() > before);
-        iouring_fence(&ring, &file, Some(&fake)).expect("fence with NVMe present");
-        let bytes = std::fs::read(&data_path).expect("read");
+        let before = fence_probe::count();
+        assert!(iouring_write_direct(&ring, &file, b"durable", 512, true).expect("fused"));
+        assert_eq!(fence_probe::count(), before + 1);
+
+        assert!(!iouring_write_direct(&ring, &file, b"durable", 512, false).expect("unfused"));
+        assert_eq!(fence_probe::count(), before + 1);
+        iouring_fence(&ring, &file).expect("fence");
+        assert_eq!(fence_probe::count(), before + 2);
+
+        let bytes = std::fs::read(&path).expect("read");
         assert_eq!(&bytes[..7], b"durable");
+    }
+
+    /// `active_durability_primitive` names what a Direct write really
+    /// ran: `fdatasync`, through io_uring when the ring is there.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn direct_write_reports_the_fence_it_used() {
+        use crate::primitive;
+
+        let path = tmp_path("direct_primitive");
+        let _g = TmpFile(path.clone());
+        let fs = Builder::new()
+            .method(Method::Direct)
+            .build()
+            .expect("handle");
+        let before = crate::crud::fence_probe::count();
+        fs.write(&path, b"payload").expect("write");
+        assert!(crate::crud::fence_probe::count() > before);
+
+        let expected = if fs.active_method() != Method::Direct {
+            // The file system refused O_DIRECT.
+            primitive::FDATASYNC
+        } else if fs.io_uring_ring().is_some() {
+            primitive::IO_URING_FDATASYNC
+        } else {
+            primitive::O_DIRECT_PWRITE_FDATASYNC
+        };
+        assert_eq!(fs.active_durability_primitive(), expected);
     }
 
     use crate::builder::Builder;
