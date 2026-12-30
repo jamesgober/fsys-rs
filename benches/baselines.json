@@ -27,16 +27,6 @@
             "async_blocking_write_4k_p99_us": null,
             "async_blocking_write_4k_p999_us": null
         },
-        "linux-x86_64-enterprise-nvme-plp": {
-            "_status": "placeholder",
-            "_description": "Linux x86_64 with enterprise NVMe + Power Loss Protection (e.g. Intel D7-P5520 / Samsung PM9A3 / Micron 7450). PLP-equipped drives unlock the < 50 us p50 target on Direct + NVMe FLUSH.",
-            "single_write_direct_nvme_flush_4k_p50_us": null,
-            "single_write_direct_nvme_flush_4k_p99_us": null,
-            "single_write_direct_nvme_flush_4k_p999_us": null,
-            "async_native_write_direct_nvme_flush_4k_p50_us": null,
-            "async_native_write_direct_nvme_flush_4k_p99_us": null,
-            "async_native_write_direct_nvme_flush_4k_p999_us": null
-        },
         "windows-x86_64-consumer-nvme": {
             "_status": "placeholder",
             "_description": "Windows 11 x86_64 with consumer NVMe. FS = NTFS, Direct path uses FILE_FLAG_WRITE_THROUGH (NVMe IOCTL not exercised on consumer drives).",

@@ -5,6 +5,13 @@ All notable changes to `fsys` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- Docs, comments and older changelog entries no longer mention unpublished projects and notes.
+- Removed the empty NVMe flush placeholders from `benches/baselines.json`; that flush no longer exists on Linux.
+
 ## [1.1.5] - 2026-12-30
 
 **Durability fix release.** A failed directory sync after a write is now reported, and the docs no longer promise an NVMe flush on Linux that never ran. No public item was added, removed or changed, and the on-disk journal format is unchanged.
@@ -2921,7 +2928,7 @@ release-candidate-to-1.0 runway.
 ### Added
 - Initial release. Reserved name on crates.io. No public API.
 
-[Unreleased]: https://github.com/jamesgober/fsys-rs/compare/v1.1.4...HEAD
+[Unreleased]: https://github.com/jamesgober/fsys-rs/compare/v1.1.5...HEAD
 [1.1.5]: https://github.com/jamesgober/fsys-rs/compare/v1.1.4...v1.1.5
 [1.1.4]: https://github.com/jamesgober/fsys-rs/compare/v1.1.3...v1.1.4
 [1.1.3]: https://github.com/jamesgober/fsys-rs/compare/v1.1.2...v1.1.3
