@@ -84,7 +84,7 @@ prohibited. Diagram reflects the architecture as of **0.9.7**.
   segment sanitisation, dev/prod mode.
 - **`crate::Handle`** — the primary entry point. Owns the resolved
   method, root, mode, sector size, pipeline, buffer pool slot,
-  io_uring slot (Linux), NVMe-passthrough slot (Linux + Windows).
+  io_uring slot (Linux), NVMe-passthrough slot (Windows).
 - **`crate::Method`** — durability strategy enum (`Sync`, `Data`,
   `Mmap`, `Direct`, `Journal` (reserved variant — see note in
   [`METHODS.md`](METHODS.md)), `Auto`).
@@ -151,14 +151,15 @@ prohibited. Diagram reflects the architecture as of **0.9.7**.
    (rejecting escapes), generates a temp path, opens it via
    `platform::open_write_new`.
 3. The Direct path (when active) routes through `direct_write`,
-   which on Linux first tries the per-handle io_uring ring (with
-   NVMe passthrough flush if capable), falling back to the
+   which on Linux first tries the per-handle io_uring ring (write
+   + `fdatasync`), falling back to the
    platform's `write_all_direct` (`pwrite` + `fdatasync`).
 4. `platform::atomic_rename` performs the temp→target swap.
 5. `platform::sync_parent_dir` finalises directory durability:
    `fsync` of the directory on Linux, `F_FULLFSYNC` (or `fsync`
    where unsupported) on macOS, `FlushFileBuffers` on a directory
-   handle on Windows.
+   handle on Windows. File systems that cannot sync a directory at
+   all are treated as success; any other failure is reported.
 
 ## Data flow — async batch
 

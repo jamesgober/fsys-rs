@@ -759,66 +759,8 @@ fn owner_dead() -> Error {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// NVMe passthrough capability detection + flush
+// NVMe Identify (atomic write unit)
 // ─────────────────────────────────────────────────────────────────────────────
-//
-// The 0.6.0 NVMe passthrough flush path uses the legacy
-// `NVME_IOCTL_IO_CMD` ioctl rather than `IORING_OP_URING_CMD`. The
-// ioctl is synchronous (no io_uring submission), but FLUSH is a
-// single-command op whose latency is dominated by the device's
-// flush time (~50–100 µs on consumer NVMe), not syscall overhead —
-// io_uring submission would add complexity (Entry128 SQEs, ring
-// reconstruction, kernel ≥ 5.19 requirement) for zero measurable
-// gain on this specific opcode. Filed as refinement R-1 in
-// `.dev/DECISIONS-0.6.0.md`.
-
-/// Result of resolving an arbitrary fd to its underlying NVMe
-/// character device for passthrough commands.
-pub(crate) struct NvmeAccess {
-    /// Open file handle on `/dev/nvmeX` (the character device).
-    /// Owned by this struct; closed on drop.
-    pub(crate) char_dev: std::fs::File,
-    /// NVMe namespace ID. `1` for typical single-namespace consumer
-    /// drives; we extract it from `/sys/block/.../nsid` when
-    /// possible, defaulting to `1` otherwise.
-    pub(crate) nsid: u32,
-}
-
-/// Probes whether NVMe passthrough flush is available for `fd`.
-///
-/// Returns `Some(NvmeAccess)` when:
-/// 1. `FSYS_DISABLE_NVME_PASSTHROUGH` env override is **not** set
-///    (locked decision D-11 in `.dev/DECISIONS-0.6.0.md`).
-/// 2. The block device backing `fd` is an NVMe drive.
-/// 3. `/dev/nvmeX` (the character device) opens successfully with
-///    `O_RDWR` — i.e. the calling process has the privilege to send
-///    raw NVMe commands (typically `CAP_SYS_ADMIN` or membership in
-///    the `disk` group).
-///
-/// Returns `None` on any failure. The caller's [`Method::Direct`]
-/// path falls back to `fdatasync` on Linux / `WRITE_THROUGH` on
-/// Windows per locked decision D-2.
-pub(crate) fn nvme_flush_capable(fd: RawFd) -> Option<NvmeAccess> {
-    // 1. Env override (testing aid).
-    if std::env::var_os("FSYS_DISABLE_NVME_PASSTHROUGH").is_some() {
-        return None;
-    }
-
-    // 2. Resolve fd → block device → NVMe character device.
-    let nvme_dev = nvme_char_device_for(fd)?;
-    let nsid = nvme_namespace_id_for(fd).unwrap_or(1);
-
-    // 3. Open the character device. EACCES here is the privilege
-    //    boundary we care about — return None for the silent-
-    //    fallback path.
-    let char_dev = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(&nvme_dev)
-        .ok()?;
-
-    Some(NvmeAccess { char_dev, nsid })
-}
 
 /// 0.9.4 — Issues an NVMe Identify Namespace (admin opcode 0x06,
 /// CNS=0x00) command via `NVME_IOCTL_ADMIN_CMD` and returns the
@@ -895,23 +837,52 @@ pub(crate) fn nvme_identify_namespace(nvme_fd: RawFd, nsid: u32) -> Result<[u8; 
     // frame for the duration of the syscall. `ioctl` returns -1
     // on error; we surface `errno` via `last_os_error`.
     let rc = unsafe { libc::ioctl(nvme_fd, NVME_IOCTL_ADMIN_CMD, &mut cmd) };
-    if rc < 0 {
-        return Err(Error::Io(std::io::Error::last_os_error()));
-    }
-    // The kernel sets `cmd.result` to the NVMe completion status;
-    // 0 means success. Non-zero means the controller rejected the
-    // command (e.g. command not supported, namespace inactive).
-    if cmd.result != 0 {
-        return Err(Error::Io(std::io::Error::other(format!(
-            "NVMe Identify Namespace returned status 0x{:x}",
-            cmd.result
-        ))));
-    }
+    // A negative return is an errno; a positive one is the NVMe
+    // status the controller completed the command with (for example
+    // command not supported, or namespace inactive). `cmd.result` is
+    // completion dword 0, not the status, so it is not checked.
+    nvme_ioctl_result(rc, "Identify Namespace")?;
     Ok(buf)
+}
+
+/// Maps the return value of an NVMe passthrough `ioctl` to a result.
+///
+/// The kernel returns -1 with `errno` set when it could not submit
+/// the command, and the controller's non-zero NVMe status code as a
+/// positive value when the controller rejected it.
+fn nvme_ioctl_result(rc: libc::c_int, what: &str) -> Result<()> {
+    match rc {
+        0 => Ok(()),
+        rc if rc < 0 => Err(Error::Io(std::io::Error::last_os_error())),
+        status => Err(Error::Io(std::io::Error::other(format!(
+            "NVMe {what} failed with status 0x{status:x}"
+        )))),
+    }
+}
+
+/// Maps an NVMe block-device name to its controller character device
+/// name: `nvme0n1`, `nvme0n1p3` and the multipath form `nvme0c0n1` all
+/// map to `nvme0`. Returns `None` for anything that is not
+/// `nvme<digits>...`.
+///
+/// (`"nvme0n1".split('n').next()` is `""` because the name starts
+/// with `n`, so splitting on `n` never finds the controller.)
+pub(crate) fn nvme_controller_name(dev_name: &str) -> Option<String> {
+    let rest = dev_name.strip_prefix("nvme")?;
+    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+    if digits == 0 {
+        return None;
+    }
+    Some(format!("nvme{}", &rest[..digits]))
 }
 
 /// 0.9.4 — Parses the **NAWUN** and **NAWUPF** fields from a
 /// 4096-byte NVMe Identify Namespace response.
+///
+/// The fields only apply when bit 1 of NSFEAT (byte 24) is set.
+/// When it is clear the controller-wide values apply instead; this
+/// function then returns `(None, None)` rather than reporting a
+/// guarantee the namespace does not state.
 ///
 /// Returns `(nawun_lba, nawupf_lba)` — each as a count of
 /// **logical blocks**, **0-based** per the NVMe spec. A value of
@@ -928,6 +899,13 @@ pub(crate) fn nvme_identify_namespace(nvme_fd: RawFd, nsid: u32) -> Result<[u8; 
 /// [`crate::Handle::atomic_write_unit`] exposes (converted to
 /// bytes).
 pub(crate) fn parse_nawun_nawupf(id_buf: &[u8; 4096]) -> (Option<u32>, Option<u32>) {
+    // NSFEAT bit 1: NAWUN, NAWUPF and NACWU are defined for this
+    // namespace.
+    const NSFEAT: usize = 24;
+    const NSFEAT_NAMESPACE_ATOMICS: u8 = 1 << 1;
+    if id_buf[NSFEAT] & NSFEAT_NAMESPACE_ATOMICS == 0 {
+        return (None, None);
+    }
     // Both fields are 16-bit little-endian.
     let nawun = u16::from_le_bytes([id_buf[74], id_buf[75]]);
     let nawupf = u16::from_le_bytes([id_buf[76], id_buf[77]]);
@@ -939,137 +917,6 @@ pub(crate) fn parse_nawun_nawupf(id_buf: &[u8; 4096]) -> (Option<u32>, Option<u3
         }
     };
     (cvt(nawun), cvt(nawupf))
-}
-
-/// Issues an NVMe FLUSH (opcode 0x00) on `nvme_fd` for namespace
-/// `nsid` via the legacy `NVME_IOCTL_IO_CMD` ioctl.
-///
-/// This is synchronous from the caller's perspective — the kernel
-/// submits the command to the controller, waits for completion, and
-/// returns the status. On capable hardware with sufficient
-/// privileges, latency is dominated by the device's volatile-cache
-/// flush time (~50–100 µs on consumer NVMe).
-///
-/// # Errors
-///
-/// Returns [`Error::Io`] wrapping the underlying `EACCES`, `EPERM`,
-/// or hardware status code on failure. Callers that want to
-/// distinguish "passthrough denied at runtime" from other IO errors
-/// should match on the inner `io::ErrorKind`.
-pub(crate) fn nvme_flush_ioctl(nvme_fd: RawFd, nsid: u32) -> Result<()> {
-    // `nvme_passthru_cmd` layout per `linux/nvme_ioctl.h` (kernel
-    // ≥ 4.12 stable). 64-byte struct, all fields little-endian on
-    // x86_64 / aarch64.
-    #[repr(C)]
-    #[derive(Default)]
-    struct NvmePassthruCmd {
-        opcode: u8,
-        flags: u8,
-        rsvd1: u16,
-        nsid: u32,
-        cdw2: u32,
-        cdw3: u32,
-        metadata: u64,
-        addr: u64,
-        metadata_len: u32,
-        data_len: u32,
-        cdw10: u32,
-        cdw11: u32,
-        cdw12: u32,
-        cdw13: u32,
-        cdw14: u32,
-        cdw15: u32,
-        timeout_ms: u32,
-        result: u32,
-    }
-
-    // NVME_IOCTL_IO_CMD = _IOWR('N', 0x43, struct nvme_passthru_cmd)
-    // For x86_64, _IOWR with size 64 bytes ('N' = 0x4e, type 0x43):
-    //   dir=3 (RW) << 30 | size=64 << 16 | 'N' << 8 | nr=0x43
-    //   = 0xc040_4e43.
-    const NVME_IOCTL_IO_CMD: libc::c_ulong = 0xc040_4e43;
-
-    let mut cmd = NvmePassthruCmd {
-        opcode: 0x00, // FLUSH
-        nsid,
-        ..Default::default()
-    };
-
-    // SAFETY: `nvme_fd` is owned by the caller (an open `/dev/nvmeX`
-    // file) for the duration of this synchronous call. `&mut cmd`
-    // points to a stack-allocated `NvmePassthruCmd` of exactly the
-    // size the kernel expects (matched by the ioctl request code's
-    // size field). `ioctl` returns -1 on error rather than
-    // panicking; we surface `errno` via `last_os_error`.
-    let rc = unsafe { libc::ioctl(nvme_fd, NVME_IOCTL_IO_CMD, &mut cmd) };
-    if rc < 0 {
-        return Err(Error::Io(std::io::Error::last_os_error()));
-    }
-    Ok(())
-}
-
-/// Resolves `fd` to its NVMe character device path
-/// (e.g. `/dev/nvme0`).
-///
-/// Walks `fstat(fd)` → `st_dev` → `/sys/dev/block/<major>:<minor>` →
-/// readlink → trim namespace suffix. Returns `None` for non-block-
-/// device fds, non-NVMe block devices, or any IO error along the
-/// way.
-fn nvme_char_device_for(fd: RawFd) -> Option<std::path::PathBuf> {
-    // SAFETY: `libc::stat` is a plain-old-data C struct whose
-    // bit pattern of all-zeros is a valid initialization (every
-    // field is an integer or pointer that accepts zero); we
-    // overwrite it via `fstat` before reading.
-    let mut stat: libc::stat = unsafe { std::mem::zeroed() };
-    // SAFETY: `fd` is a valid open file descriptor owned by the
-    // caller for the duration of this call. `&mut stat` points to a
-    // properly aligned `libc::stat` on this stack frame; fstat
-    // writes through it before returning.
-    let rc = unsafe { libc::fstat(fd, &mut stat) };
-    if rc != 0 {
-        return None;
-    }
-    let dev = stat.st_dev;
-    let major = libc::major(dev);
-    let minor = libc::minor(dev);
-    let block_link = format!("/sys/dev/block/{major}:{minor}");
-    let resolved = std::fs::canonicalize(&block_link).ok()?;
-    // resolved looks like `/sys/devices/.../block/nvme0n1`. The
-    // character device for that namespace is `/dev/nvme0`.
-    let name = resolved.file_name()?.to_str()?;
-    if !name.starts_with("nvme") {
-        return None;
-    }
-    // `nvme0n1` -> `nvme0`. `nvme0n1p3` -> `nvme0`.
-    let controller = name.split('n').next()?;
-    if controller.is_empty() || !controller.starts_with("nvme") {
-        return None;
-    }
-    Some(std::path::PathBuf::from(format!("/dev/{controller}")))
-}
-
-/// Reads the namespace ID for a block-device fd from
-/// `/sys/block/<dev>/nsid`. Defaults to 1 when the file is missing
-/// or unreadable (consumer NVMe drives universally use NSID 1 for
-/// the primary namespace).
-fn nvme_namespace_id_for(fd: RawFd) -> Option<u32> {
-    // SAFETY: `libc::stat` is a plain-old-data C struct whose
-    // bit pattern of all-zeros is a valid initialization (every
-    // field is an integer or pointer that accepts zero); we
-    // overwrite it via `fstat` before reading.
-    let mut stat: libc::stat = unsafe { std::mem::zeroed() };
-    // SAFETY: same as `nvme_char_device_for` — fd is valid, stat is
-    // on this stack frame.
-    let rc = unsafe { libc::fstat(fd, &mut stat) };
-    if rc != 0 {
-        return None;
-    }
-    let dev = stat.st_dev;
-    let major = libc::major(dev);
-    let minor = libc::minor(dev);
-    let nsid_path = format!("/sys/dev/block/{major}:{minor}/nsid");
-    let s = std::fs::read_to_string(&nsid_path).ok()?;
-    s.trim().parse::<u32>().ok()
 }
 
 #[cfg(test)]
@@ -1395,7 +1242,8 @@ mod tests {
         // response with known values at bytes 74-75 (NAWUN) and
         // 76-77 (NAWUPF), both little-endian.
         let mut id = [0u8; 4096];
-        // NAWUN = 0x0007 → "atomic for 8 logical blocks"
+        id[24] = 0x02; // NSFEAT: namespace atomic fields are valid
+                       // NAWUN = 0x0007 → "atomic for 8 logical blocks"
         id[74] = 0x07;
         id[75] = 0x00;
         // NAWUPF = 0x000F → "atomic for 16 logical blocks"
@@ -1412,6 +1260,7 @@ mod tests {
         // surface as None so callers don't mistake "65 535 LBA
         // atomic guarantee" for "no guarantee".
         let mut id = [0u8; 4096];
+        id[24] = 0x02;
         id[74] = 0xFF;
         id[75] = 0xFF;
         id[76] = 0xFF;
@@ -1426,10 +1275,38 @@ mod tests {
         // A value of 0 in NAWUN/NAWUPF is 0-based: it means
         // "atomic for exactly one logical block" (the base
         // NVMe per-LBA guarantee). It is NOT the sentinel.
-        let id = [0u8; 4096];
+        let mut id = [0u8; 4096];
+        id[24] = 0x02;
         let (nawun, nawupf) = parse_nawun_nawupf(&id);
         assert_eq!(nawun, Some(0));
         assert_eq!(nawupf, Some(0));
+    }
+
+    #[test]
+    fn parse_nawun_nawupf_ignores_fields_when_nsfeat_bit_is_clear() {
+        // Without NSFEAT bit 1 the namespace fields are not defined.
+        // An all-zero buffer must not read as "atomic for one block".
+        let mut id = [0u8; 4096];
+        id[76] = 0x0F;
+        assert_eq!(parse_nawun_nawupf(&id), (None, None));
+        id[24] = 0x01; // other NSFEAT bits do not count
+        assert_eq!(parse_nawun_nawupf(&id), (None, None));
+    }
+
+    #[test]
+    fn nvme_ioctl_result_treats_positive_status_as_failure() {
+        assert!(nvme_ioctl_result(0, "Identify").is_ok());
+        let err = nvme_ioctl_result(0x4002, "Identify").expect_err("status 0x4002 is a failure");
+        assert!(err.to_string().contains("0x4002"), "{err}");
+    }
+
+    #[test]
+    fn nvme_controller_name_handles_every_block_device_form() {
+        assert_eq!(nvme_controller_name("nvme0n1").as_deref(), Some("nvme0"));
+        assert_eq!(nvme_controller_name("nvme0n1p3").as_deref(), Some("nvme0"));
+        assert_eq!(nvme_controller_name("nvme1n2").as_deref(), Some("nvme1"));
+        assert_eq!(nvme_controller_name("nvme0c0n1").as_deref(), Some("nvme0"));
+        assert_eq!(nvme_controller_name("sda"), None);
     }
 
     // ─────────────────────────────────────────────────────────

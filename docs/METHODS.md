@@ -16,7 +16,7 @@ Pick the cheapest method that satisfies your durability requirement.
 | `Sync` | `fsync(2)` | `fcntl(F_FULLFSYNC)` | `FlushFileBuffers` | ~1–10 ms | universal correctness floor |
 | `Data` | `fdatasync(2)` | `F_FULLFSYNC` (same as `Sync`) | `FlushFileBuffers` (same as `Sync`) | ~500 µs–5 ms | data-only durability, no metadata |
 | `Mmap` | `mmap` + `msync(MS_SYNC)` | `mmap` + `msync` | `MapViewOfFile` + `FlushViewOfFile` | size-dependent | read-heavy random access |
-| `Direct` | `O_DIRECT` + io_uring (+ NVMe FLUSH on capable HW) | `F_NOCACHE` + `F_FULLFSYNC` | `FILE_FLAG_WRITE_THROUGH` (+ NVMe IOCTL on capable HW) | < 100 µs target | append-heavy or cache-bypass writes |
+| `Direct` | `O_DIRECT` + io_uring + `fdatasync` | `F_NOCACHE` + `F_FULLFSYNC` | `FILE_FLAG_WRITE_THROUGH` (+ NVMe IOCTL on capable HW) | < 100 µs target | append-heavy or cache-bypass writes |
 | `Journal` | reserved variant — no committed implementation | reserved variant | reserved variant | n/a | reserved enum slot only; see note below |
 | `Auto` | hardware-aware | hardware-aware | hardware-aware | varies | "pick something sensible" |
 
@@ -54,7 +54,7 @@ Pick the cheapest method that satisfies your durability requirement.
 
 5. **You're doing append-heavy writes on an NVMe SSD with PLP
    (Power Loss Protection):** `Method::Direct`. Best-case latency;
-   on Linux uses io_uring + (if available) NVMe passthrough flush.
+   on Linux uses io_uring + `fdatasync`.
 
 ## What `Auto` picks
 
@@ -63,7 +63,6 @@ given the hardware probe; the probe runs at first-handle construction
 and is cached process-wide.
 
 ```
-Linux + io_uring + NVMe + NVMe passthrough capability  →  Direct
 Linux + io_uring + NVMe                                →  Direct (fdatasync flush)
 Linux + NVMe (no io_uring)                             →  Data
 Linux + non-NVMe SSD                                   →  Data
@@ -123,7 +122,7 @@ If you requested `Method::Direct` and the filesystem rejected
 the same path as solo writes.
 
 `Handle::active_durability_primitive()` (new in 0.6.0) returns the
-canonical *primitive* string — e.g. `"io_uring + NVMe FLUSH"`,
+canonical *primitive* string — e.g. `"io_uring + fdatasync"`,
 `"fdatasync"`, `"FILE_FLAG_WRITE_THROUGH"`. Match against the
 constants in [`fsys::primitive`](https://docs.rs/fsys/latest/fsys/primitive/)
 to avoid string-typo bugs.

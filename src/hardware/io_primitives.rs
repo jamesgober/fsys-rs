@@ -37,8 +37,8 @@ pub struct IoPrimitives {
     pub iocp: bool,
     /// BSD `kqueue` (macOS, FreeBSD, NetBSD, OpenBSD).
     pub kqueue: bool,
-    /// NVMe passthrough flush via `NVME_IOCTL_IO_CMD` (Linux) or
-    /// `IOCTL_STORAGE_PROTOCOL_COMMAND` (Windows).
+    /// NVMe passthrough flush via `IOCTL_STORAGE_PROTOCOL_COMMAND`
+    /// (Windows only; Linux writes are fenced with `fdatasync`).
     ///
     /// Always `false` in this process-wide snapshot: passthrough is
     /// probed per handle on its first Direct write (device + privilege

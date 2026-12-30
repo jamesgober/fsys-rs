@@ -113,7 +113,7 @@ Shortcuts onto `Builder::new()`:
 
 A `Handle` owns the resolved method, root, mode, sector size,
 pipeline, buffer-pool slot, io_uring slot (Linux), and NVMe
-passthrough slot (Linux + Windows). It is `Send + Sync` and
+passthrough slot (Windows). It is `Send + Sync` and
 `Clone` (clones share underlying resources via `Arc`).
 
 ### File CRUD

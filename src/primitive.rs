@@ -11,7 +11,6 @@
 //!
 //! # let primitive = primitive::FSYNC;
 //! match primitive {
-//!     primitive::IO_URING_NVME_FLUSH => println!("NVMe passthrough path"),
 //!     primitive::IO_URING_FDATASYNC => println!("io_uring + fdatasync path"),
 //!     primitive::FSYNC => println!("fallback fsync path"),
 //!     _ => println!("other primitive"),
@@ -27,8 +26,7 @@
 //!
 //! ## Per-platform mapping
 //!
-//! - **Linux:** `IO_URING_NVME_FLUSH` (kernel ≥ 5.19, NVMe access),
-//!   `IO_URING_FDATASYNC` (kernel ≥ 5.1), `O_DIRECT_PWRITE_FDATASYNC`
+//! - **Linux:** `IO_URING_FDATASYNC` (kernel ≥ 5.1), `O_DIRECT_PWRITE_FDATASYNC`
 //!   (fallback), `FDATASYNC` (Method::Data),
 //!   `FSYNC` (Method::Sync), `MMAP_MSYNC` (Method::Mmap).
 //! - **macOS:** `F_NOCACHE_F_FULLFSYNC` (Method::Direct),
@@ -42,13 +40,13 @@
 
 #![allow(missing_docs)] // each constant is self-documenting via its name
 
-/// Linux io_uring submission with `IORING_OP_URING_CMD` carrying NVMe
-/// FLUSH opcode `0x00`. The "elite" Linux Direct path on hardware +
-/// permissions that allow raw NVMe commands.
+/// No longer returned on Linux. The NVMe FLUSH this names was never
+/// sent there: writes are made durable by `fdatasync`, reported as
+/// [`IO_URING_FDATASYNC`]. Kept so existing matches still compile.
 pub const IO_URING_NVME_FLUSH: &str = "io_uring + NVMe FLUSH";
 
 /// Linux io_uring submission with `IORING_OP_FSYNC + DATASYNC`. Used
-/// when io_uring is available but NVMe passthrough is not.
+/// whenever io_uring is available.
 pub const IO_URING_FDATASYNC: &str = "io_uring + fdatasync";
 
 /// Linux fallback when io_uring is unavailable: synchronous `pwrite`
