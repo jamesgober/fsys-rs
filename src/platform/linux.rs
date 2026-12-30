@@ -582,145 +582,6 @@ fn path_to_cstr(path: &Path) -> Result<std::ffi::CString> {
 }
 
 // ──────────────────────────────────────────────────────────────────────────────
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::io::Write as _;
-    use std::sync::atomic::{AtomicU64, Ordering};
-
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-
-    fn tmp_path(suffix: &str) -> std::path::PathBuf {
-        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-        std::env::temp_dir().join(format!(
-            "fsys_linux_{}_{}_{}",
-            std::process::id(),
-            n,
-            suffix
-        ))
-    }
-
-    struct TmpFile(std::path::PathBuf);
-    impl Drop for TmpFile {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_file(&self.0);
-        }
-    }
-
-    #[test]
-    fn test_open_write_new_creates_file() {
-        let path = tmp_path("open_write_new");
-        let _guard = TmpFile(path.clone());
-        let (f, _direct) = open_write_new(&path, false).expect("open_write_new");
-        drop(f);
-        assert!(path.exists());
-    }
-
-    #[test]
-    fn test_open_write_new_fails_if_already_exists() {
-        let path = tmp_path("owne_exists");
-        let _guard = TmpFile(path.clone());
-        std::fs::write(&path, b"existing").expect("create");
-        let result = open_write_new(&path, false);
-        assert!(result.is_err(), "must fail when file already exists");
-    }
-
-    #[test]
-    fn test_write_all_and_read_all_roundtrip() {
-        let path = tmp_path("write_read");
-        let _guard = TmpFile(path.clone());
-        let (f, _) = open_write_new(&path, false).expect("open");
-        write_all(&f, b"hello fsys").expect("write");
-        drop(f);
-
-        let (rf, _) = open_read(&path, false).expect("open read");
-        let data = read_all(&rf).expect("read");
-        assert_eq!(data, b"hello fsys");
-    }
-
-    #[test]
-    fn test_write_at_and_read_range() {
-        let path = tmp_path("write_at");
-        let _guard = TmpFile(path.clone());
-        std::fs::write(&path, b"aaaaaaaaa").expect("create");
-        let f = open_write_at(&path).expect("open write at");
-        write_at(&f, 2, b"bbb").expect("write at");
-        drop(f);
-
-        let (rf, _) = open_read(&path, false).expect("open read");
-        let chunk = read_range(&rf, 2, 3).expect("read range");
-        assert_eq!(chunk, b"bbb");
-    }
-
-    #[test]
-    fn test_sync_data_succeeds_on_open_file() {
-        let path = tmp_path("sync_data");
-        let _guard = TmpFile(path.clone());
-        let (f, _) = open_write_new(&path, false).expect("open");
-        write_all(&f, b"data").expect("write");
-        sync_data(&f).expect("sync_data");
-    }
-
-    #[test]
-    fn test_sync_full_succeeds_on_open_file() {
-        let path = tmp_path("sync_full");
-        let _guard = TmpFile(path.clone());
-        let (f, _) = open_write_new(&path, false).expect("open");
-        write_all(&f, b"full sync test").expect("write");
-        sync_full(&f).expect("sync_full");
-    }
-
-    #[test]
-    fn test_atomic_rename_replaces_destination() {
-        let src = tmp_path("rename_src");
-        let dst = tmp_path("rename_dst");
-        let _gs = TmpFile(src.clone());
-        let _gd = TmpFile(dst.clone());
-        std::fs::write(&src, b"new").expect("write src");
-        std::fs::write(&dst, b"old").expect("write dst");
-        atomic_rename(&src, &dst).expect("rename");
-        assert!(!src.exists());
-        assert_eq!(std::fs::read(&dst).expect("read dst"), b"new");
-    }
-
-    #[test]
-    fn test_copy_file_produces_identical_content() {
-        let src = tmp_path("copy_src");
-        let dst = tmp_path("copy_dst");
-        let _gs = TmpFile(src.clone());
-        let _gd = TmpFile(dst.clone());
-        std::fs::write(&src, b"copy me").expect("write");
-        let bytes = copy_file(&src, &dst).expect("copy");
-        assert_eq!(bytes, 7);
-        assert_eq!(std::fs::read(&dst).expect("read"), b"copy me");
-    }
-
-    #[test]
-    fn test_probe_sector_size_returns_at_least_512() {
-        let dir = std::env::temp_dir();
-        let size = probe_sector_size(&dir);
-        assert!(size >= 512, "sector size {}", size);
-    }
-
-    #[test]
-    fn test_open_append_creates_and_appends() {
-        let path = tmp_path("append");
-        let _guard = TmpFile(path.clone());
-        {
-            let mut f = open_append(&path).expect("open append");
-            f.write_all(b"line1\n").expect("write");
-        }
-        {
-            let mut f = open_append(&path).expect("open append 2");
-            f.write_all(b"line2\n").expect("write");
-        }
-        let content = std::fs::read(&path).expect("read");
-        assert_eq!(content, b"line1\nline2\n");
-    }
-}
-
-// ──────────────────────────────────────────────────────────────────────────────
 // 0.9.5 — Hole punch + zero range + fiemap extent mapping
 // ──────────────────────────────────────────────────────────────────────────────
 
@@ -1081,4 +942,141 @@ pub(crate) fn zero_range(file: &File, offset: u64, len: u64) -> Result<()> {
         return super::zero_fill_by_writes(file, offset, len);
     }
     Err(Error::Io(err))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write as _;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    fn tmp_path(suffix: &str) -> std::path::PathBuf {
+        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+        std::env::temp_dir().join(format!(
+            "fsys_linux_{}_{}_{}",
+            std::process::id(),
+            n,
+            suffix
+        ))
+    }
+
+    struct TmpFile(std::path::PathBuf);
+    impl Drop for TmpFile {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
+    #[test]
+    fn test_open_write_new_creates_file() {
+        let path = tmp_path("open_write_new");
+        let _guard = TmpFile(path.clone());
+        let (f, _direct) = open_write_new(&path, false).expect("open_write_new");
+        drop(f);
+        assert!(path.exists());
+    }
+
+    #[test]
+    fn test_open_write_new_fails_if_already_exists() {
+        let path = tmp_path("owne_exists");
+        let _guard = TmpFile(path.clone());
+        std::fs::write(&path, b"existing").expect("create");
+        let result = open_write_new(&path, false);
+        assert!(result.is_err(), "must fail when file already exists");
+    }
+
+    #[test]
+    fn test_write_all_and_read_all_roundtrip() {
+        let path = tmp_path("write_read");
+        let _guard = TmpFile(path.clone());
+        let (f, _) = open_write_new(&path, false).expect("open");
+        write_all(&f, b"hello fsys").expect("write");
+        drop(f);
+
+        let (rf, _) = open_read(&path, false).expect("open read");
+        let data = read_all(&rf).expect("read");
+        assert_eq!(data, b"hello fsys");
+    }
+
+    #[test]
+    fn test_write_at_and_read_range() {
+        let path = tmp_path("write_at");
+        let _guard = TmpFile(path.clone());
+        std::fs::write(&path, b"aaaaaaaaa").expect("create");
+        let f = open_write_at(&path).expect("open write at");
+        write_at(&f, 2, b"bbb").expect("write at");
+        drop(f);
+
+        let (rf, _) = open_read(&path, false).expect("open read");
+        let chunk = read_range(&rf, 2, 3).expect("read range");
+        assert_eq!(chunk, b"bbb");
+    }
+
+    #[test]
+    fn test_sync_data_succeeds_on_open_file() {
+        let path = tmp_path("sync_data");
+        let _guard = TmpFile(path.clone());
+        let (f, _) = open_write_new(&path, false).expect("open");
+        write_all(&f, b"data").expect("write");
+        sync_data(&f).expect("sync_data");
+    }
+
+    #[test]
+    fn test_sync_full_succeeds_on_open_file() {
+        let path = tmp_path("sync_full");
+        let _guard = TmpFile(path.clone());
+        let (f, _) = open_write_new(&path, false).expect("open");
+        write_all(&f, b"full sync test").expect("write");
+        sync_full(&f).expect("sync_full");
+    }
+
+    #[test]
+    fn test_atomic_rename_replaces_destination() {
+        let src = tmp_path("rename_src");
+        let dst = tmp_path("rename_dst");
+        let _gs = TmpFile(src.clone());
+        let _gd = TmpFile(dst.clone());
+        std::fs::write(&src, b"new").expect("write src");
+        std::fs::write(&dst, b"old").expect("write dst");
+        atomic_rename(&src, &dst).expect("rename");
+        assert!(!src.exists());
+        assert_eq!(std::fs::read(&dst).expect("read dst"), b"new");
+    }
+
+    #[test]
+    fn test_copy_file_produces_identical_content() {
+        let src = tmp_path("copy_src");
+        let dst = tmp_path("copy_dst");
+        let _gs = TmpFile(src.clone());
+        let _gd = TmpFile(dst.clone());
+        std::fs::write(&src, b"copy me").expect("write");
+        let bytes = copy_file(&src, &dst).expect("copy");
+        assert_eq!(bytes, 7);
+        assert_eq!(std::fs::read(&dst).expect("read"), b"copy me");
+    }
+
+    #[test]
+    fn test_probe_sector_size_returns_at_least_512() {
+        let dir = std::env::temp_dir();
+        let size = probe_sector_size(&dir);
+        assert!(size >= 512, "sector size {}", size);
+    }
+
+    #[test]
+    fn test_open_append_creates_and_appends() {
+        let path = tmp_path("append");
+        let _guard = TmpFile(path.clone());
+        {
+            let mut f = open_append(&path).expect("open append");
+            f.write_all(b"line1\n").expect("write");
+        }
+        {
+            let mut f = open_append(&path).expect("open append 2");
+            f.write_all(b"line2\n").expect("write");
+        }
+        let content = std::fs::read(&path).expect("read");
+        assert_eq!(content, b"line1\nline2\n");
+    }
 }

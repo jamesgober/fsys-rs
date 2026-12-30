@@ -232,10 +232,7 @@ pub(crate) fn is_stale(caps: &Capabilities) -> bool {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
-    if now.saturating_sub(caps.probed_at_unix_secs) >= MAX_AGE_SECS {
-        return true;
-    }
-    false
+    now.saturating_sub(caps.probed_at_unix_secs) >= MAX_AGE_SECS
 }
 
 // ──────────────────────────────────────────────────────────────────
