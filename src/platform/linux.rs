@@ -426,10 +426,13 @@ pub(crate) fn sync_parent_dir(path: &Path) -> Result<()> {
     // SAFETY: fd is a valid open directory file descriptor.
     let ret = unsafe { libc::fsync(fd) };
     if ret == 0 {
-        Ok(())
-    } else {
-        Err(Error::Io(std::io::Error::last_os_error()))
+        return Ok(());
     }
+    let err = std::io::Error::last_os_error();
+    if super::directory_sync_unsupported(err.raw_os_error()) {
+        return Ok(());
+    }
+    Err(Error::Io(err))
 }
 
 pub(crate) fn copy_file(src: &Path, dst: &Path) -> Result<u64> {

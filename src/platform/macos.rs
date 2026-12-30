@@ -557,8 +557,13 @@ pub(crate) fn atomic_rename(from: &Path, to: &Path) -> Result<()> {
 pub(crate) fn sync_parent_dir(path: &Path) -> Result<()> {
     let dir = File::open(super::parent_or_current_dir(path)).map_err(Error::Io)?;
     // Use F_FULLFSYNC on the directory as well for full durability, with
-    // the same fsync(2) fallback as `sync_full`.
-    full_fsync_fd(dir.as_raw_fd())
+    // the same fsync(2) fallback as `sync_full`. The codes forgiven here
+    // are the ones that trigger that fallback, so they can only come
+    // from the fsync(2) itself.
+    match full_fsync_fd(dir.as_raw_fd()) {
+        Err(Error::Io(e)) if super::directory_sync_unsupported(e.raw_os_error()) => Ok(()),
+        other => other,
+    }
 }
 
 pub(crate) fn copy_file(src: &Path, dst: &Path) -> Result<u64> {
