@@ -29,9 +29,9 @@ fn main() -> fsys::Result<()> {
     // reserved and shown only to demonstrate the API.
     let fs = builder()
         .method(Method::Direct)
-        .buffer_pool_count(32)            // reserved: no effect in 1.1.x
-        .buffer_pool_block_size(1 << 20)  // reserved: no effect in 1.1.x
-        .io_uring_queue_depth(256)         // Linux SQ depth
+        .buffer_pool_count(32) // reserved: no effect in 1.1.x
+        .buffer_pool_block_size(1 << 20) // reserved: no effect in 1.1.x
+        .io_uring_queue_depth(256) // Linux SQ depth
         .build()?;
 
     let path = std::env::temp_dir().join("fsys_example_tuned_direct.bin");
