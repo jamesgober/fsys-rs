@@ -21,6 +21,16 @@
 use fsys::builder;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+/// The fd limit and the fds belong to the whole process, and the tests
+/// in one binary run side by side: one that holds every fd would make
+/// another fail while it sets up. So they take turns.
+static TURN: Mutex<()> = Mutex::new(());
+
+fn turn() -> MutexGuard<'static, ()> {
+    TURN.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 static C: AtomicU64 = AtomicU64::new(0);
 
@@ -71,6 +81,7 @@ fn try_lower_nofile_limit(target_soft: u64) -> Option<u64> {
 
 #[test]
 fn handle_construction_does_not_hang_under_fd_pressure() {
+    let _turn = turn();
     // Lower the limit to something tight enough that we can exhaust
     // it predictably without spending forever opening fds.
     let Some(_original) = try_lower_nofile_limit(64) else {
@@ -91,6 +102,7 @@ fn handle_construction_does_not_hang_under_fd_pressure() {
 
 #[test]
 fn write_under_fd_pressure_returns_error_not_panic() {
+    let _turn = turn();
     // Lower the limit, then deliberately exhaust it by opening
     // many files. Subsequent fsys operations should surface a
     // clean error, not hang or panic.
@@ -149,6 +161,7 @@ fn write_under_fd_pressure_returns_error_not_panic() {
 
 #[test]
 fn journal_open_under_fd_pressure_returns_error_not_panic() {
+    let _turn = turn();
     let Some(_original) = try_lower_nofile_limit(64) else {
         eprintln!("fd_exhaustion: setrlimit refused; skipping");
         return;

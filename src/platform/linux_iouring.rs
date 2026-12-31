@@ -46,7 +46,7 @@
 //! Construction failure (kernel < 5.1, SECCOMP/AppArmor block, no
 //! permission, or owner-thread spawn failure) returns
 //! [`Error::IoUringSetupFailed`]. Per locked decision #1 + R-2''' in
-//! `.dev/DECISIONS-0.5.0.md`, callers (the `Method::Direct` backend
+//! the 0.5.0 design notes, callers (the `Method::Direct` backend
 //! in `crud/file.rs`) catch the error and fall back to `O_DIRECT` +
 //! `pwrite` + `fdatasync`. `active_method` is **not** downgraded;
 //! the durability contract is identical.

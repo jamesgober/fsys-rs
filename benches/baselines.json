@@ -1,5 +1,5 @@
 {
-    "_README": "Performance regression baselines per locked decision D-11 in .dev/DECISIONS-0.7.0.md. Baseline numbers are populated by the release-prep tier-3 run on a blessed bare-metal benchmark machine, NOT by CI or developer dev-machine runs. Until that run happens, every entry has placeholder values; the regression harness in tests/regression/benchmarks.rs short-circuits placeholder comparisons with a CI warning rather than a failure. To populate real baselines: run `cargo bench` on the blessed machine, parse the criterion output, commit the resulting JSON in a single 'record baselines from blessed machine' commit. Subsequent updates require a commit message that explains why the baseline moved (intentional perf change vs hardware refresh vs measurement methodology change).",
+    "_README": "Performance regression baselines per locked decision D-11 (0.7.0). Baseline numbers are populated by the release-prep tier-3 run on a blessed bare-metal benchmark machine, NOT by CI or developer dev-machine runs. Until that run happens, every entry has placeholder values; the regression harness in tests/regression/benchmarks.rs short-circuits placeholder comparisons with a CI warning rather than a failure. To populate real baselines: run `cargo bench` on the blessed machine, parse the criterion output, commit the resulting JSON in a single 'record baselines from blessed machine' commit. Subsequent updates require a commit message that explains why the baseline moved (intentional perf change vs hardware refresh vs measurement methodology change).",
     "_schema_version": 1,
     "_generated_at": null,
     "_generated_machine_class": null,
@@ -26,16 +26,6 @@
             "async_blocking_write_4k_p50_us": null,
             "async_blocking_write_4k_p99_us": null,
             "async_blocking_write_4k_p999_us": null
-        },
-        "linux-x86_64-enterprise-nvme-plp": {
-            "_status": "placeholder",
-            "_description": "Linux x86_64 with enterprise NVMe + Power Loss Protection (e.g. Intel D7-P5520 / Samsung PM9A3 / Micron 7450). PLP-equipped drives unlock the < 50 us p50 target on Direct + NVMe FLUSH.",
-            "single_write_direct_nvme_flush_4k_p50_us": null,
-            "single_write_direct_nvme_flush_4k_p99_us": null,
-            "single_write_direct_nvme_flush_4k_p999_us": null,
-            "async_native_write_direct_nvme_flush_4k_p50_us": null,
-            "async_native_write_direct_nvme_flush_4k_p99_us": null,
-            "async_native_write_direct_nvme_flush_4k_p999_us": null
         },
         "windows-x86_64-consumer-nvme": {
             "_status": "placeholder",
